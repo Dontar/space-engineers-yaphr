@@ -54,7 +54,8 @@ namespace IngameScript
             }
 
             public void Control(float direction) {
-                if (Blocks.Length == 0) return;
+                if (Blocks.Length == 0)
+                    return;
                 var time = Task.CurrentTaskLastRun.TotalSeconds;
                 var block = Blocks.First();
                 var targetVelocity = MathHelper.Clamp(DesiredVelocity, -Max, Max);
@@ -66,7 +67,8 @@ namespace IngameScript
             }
 
             public bool SetPosition(string position) {
-                if (!INI.ContainsKey(position) || Blocks.Length == 0) return true;
+                if (!INI.ContainsKey(position) || Blocks.Length == 0)
+                    return true;
                 var time = Task.CurrentTaskLastRun.TotalSeconds;
                 var value = INI[position].Split('/');
                 var desiredPos = value.Skip(4).Select(float.Parse).FirstOrDefault();
@@ -81,7 +83,8 @@ namespace IngameScript
             }
 
             public bool SetPosition(float position) {
-                if (Blocks.Length == 0) return true;
+                if (Blocks.Length == 0)
+                    return true;
                 var time = Task.CurrentTaskLastRun.TotalSeconds;
                 var desiredPos = position;
                 var block = Blocks.First();
@@ -94,9 +97,11 @@ namespace IngameScript
             }
 
             public bool SetPosition(Vector3D position, string tune) {
-                if (Blocks.Length == 0) return true;
+                if (Blocks.Length == 0)
+                    return true;
                 var block = Blocks.First();
-                if (IsPiston(block)) return true;
+                if (IsPiston(block))
+                    return true;
 
                 var desiredPos = IsHinge(block)
                     ? VectorToHinge(position, (IMyMotorStator)block)
@@ -130,6 +135,15 @@ namespace IngameScript
                     if (block is IMyExtendedPistonBase) {
                         var piston = block as IMyExtendedPistonBase;
                         piston.Velocity = speed;
+                        // Scale the velocity based on proximity to the piston limits.
+                        // NormalizedPosition ranges from 0 (fully retracted) to 1 (fully extended).
+                        var pos = piston.NormalizedPosition;
+                        if ((pos > 0.7 && speed > 0) || (pos < 0.3 && speed < 0)) {
+                            // Distance to nearest limit: min(pos, 1 - pos). Scale to [0,1] by multiplying by 2.
+                            var scale = Math.Min(pos, 1.0 - pos) * 2.0;
+                            // Ensure the scale is never negative; clamp to a small epsilon if desired.
+                            piston.Velocity = speed * (float)Math.Max(scale, 0.01);
+                        }
                         continue;
                     }
                     var rotor = block as IMyMotorStator;
