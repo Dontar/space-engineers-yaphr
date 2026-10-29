@@ -38,6 +38,7 @@ namespace IngameScript
         ITask _ControlTask;
         ITask _ParkTask;
         ITask _WorkTask;
+        ITask _InverseKinematicTask;
         MyIni Config = new MyIni();
         MyCommandLine Cmd = new MyCommandLine();
 
@@ -48,6 +49,7 @@ namespace IngameScript
             menuSystem = new CraneControlMenuManager(this);
             Task.RunTask(Util.StatusMonitorTask(this));
             Task.RunTask(RenderMenuTask()).Every(1.7f);
+            _InverseKinematicTask = Task.RunTask(InverseKinematicTask()).Pause();
             _ControlTask = Task.RunTask(ControlCraneTask()).Pause();
             _ParkTask = Task.RunTask(PositionCraneTask("Park")).Pause();
             _WorkTask = Task.RunTask(PositionCraneTask("Work")).Pause();
@@ -70,6 +72,7 @@ namespace IngameScript
             _ControlTask.Pause(Mode != "control");
             _ParkTask.Pause(Mode != "park");
             _WorkTask.Pause(Mode != "work");
+            _InverseKinematicTask.Pause(Mode != "inverse");
 
             Task.Tick(Runtime.TimeSinceLastRun);
         }
@@ -83,6 +86,9 @@ namespace IngameScript
                     case "toggle":
                         Mode = Mode != "control" ? "control" : "off";
                         LockAndPowerOff(false);
+                        break;
+                    case "inverse":
+                        Mode = Mode != "inverse" ? "inverse" : "off";
                         break;
                     case "align":
                         KeepAlign = !KeepAlign;

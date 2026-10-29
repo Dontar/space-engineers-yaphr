@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using VRage.Game;
+using VRage.Game.ModAPI.Ingame;
 using VRage.Game.ModAPI.Ingame.Utilities;
 using VRageMath;
 
@@ -15,7 +16,7 @@ namespace IngameScript
         static string[] Directions = Array.ConvertAll(Base6Directions.EnumDirections, i => i.ToString()).Prepend("None").ToArray();
         class PistonMotorWrapper : PID
         {
-            public IMyTerminalBlock[] Blocks;
+            public IMyMechanicalConnectionBlock[] Blocks;
             public Dictionary<string, string> INI;
             public string OP;
             public double DesiredVelocity = 0;
@@ -23,10 +24,15 @@ namespace IngameScript
             public string Section;
             public string KeepAlignedTo;
 
+            public IMyMechanicalConnectionBlock Block => Blocks[0];
+            public IMyCubeGrid TopGrid => Block.TopGrid;
+            public IMyCubeGrid CubeGrid => Block.CubeGrid;
+            public Vector3D GetPosition() => Block.GetPosition();
+
             public PistonMotorWrapper(string section, Dictionary<string, string> ini) : base(0, 0, 0, 1d / 6d, 0) {
                 var op = ini.FirstOrDefault(o => InputNames.Contains(o.Key) && o.Value != "0");
 
-                Blocks = Util.GetGroupOrBlocks<IMyTerminalBlock>(section).ToArray();
+                Blocks = Util.GetGroupOrBlocks<IMyMechanicalConnectionBlock>(section).ToArray();
                 INI = ini;
                 Section = section;
                 OP = op.Key ?? "None";
@@ -37,7 +43,7 @@ namespace IngameScript
                 Tune(PIDTune);
             }
 
-            public PistonMotorWrapper(IMyTerminalBlock[] blocks) : base(0, 0, 0, 1d / 60d, 0) {
+            public PistonMotorWrapper(IMyMechanicalConnectionBlock[] blocks) : base(0, 0, 0, 1d / 60d, 0) {
                 Blocks = blocks;
                 Tune(new[] { 0d, 15d, 0d, 2d });
             }
@@ -58,9 +64,9 @@ namespace IngameScript
                     return;
                 var time = Task.CurrentTaskLastRun.TotalSeconds;
                 var block = Blocks.First();
-                var targetVelocity = MathHelper.Clamp(DesiredVelocity, -Max, Max);
+                var targetVelocity = MathHelper.Clamp(DesiredVelocity, -MaxVelocity, MaxVelocity);
 
-                var error = targetVelocity * direction - Current;
+                var error = targetVelocity * direction - Velocity;
 
                 var output = (float)Math.Round(Signal(error, time, PIDTune), 3);
                 SetSpeed(output);
@@ -96,7 +102,7 @@ namespace IngameScript
                 return Math.Abs(error) < 0.01;
             }
 
-            public bool SetPosition(Vector3D position, string tune) {
+            public bool SetPosition(Vector3D position, string tune = null) {
                 if (Blocks.Length == 0)
                     return true;
                 var block = Blocks.First();
@@ -110,7 +116,7 @@ namespace IngameScript
                 var error = MathHelper.ToDegrees(MathHelper.WrapAngle(desiredPos - Position));
 
                 var time = Task.CurrentTaskLastRun.TotalSeconds;
-                var t = tune.Split('/').Select(double.Parse).ToArray();
+                var t = tune?.Split('/').Select(double.Parse).ToArray();
                 var output = (float)Math.Round(Signal(error, time, t), 3);
                 SetSpeed(output);
                 return Math.Abs(error) < 0.01;
@@ -151,8 +157,8 @@ namespace IngameScript
                 }
             }
 
-            float Max => IsPiston(Blocks.First()) ? 5.0f : 30.0f;
-            float Current {
+            float MaxVelocity => IsPiston(Blocks.First()) ? 5.0f : 30.0f;
+            float Velocity {
                 get {
                     var block = Blocks.First();
                     return IsPiston(block) ? (block as IMyExtendedPistonBase).Velocity : (block as IMyMotorStator).TargetVelocityRPM;
