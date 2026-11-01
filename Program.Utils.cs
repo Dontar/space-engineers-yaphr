@@ -20,36 +20,36 @@ namespace IngameScript
                 Util.p = p;
             }
 
-            public static IEnumerable<T> GetBlocks<T>(Func<T, bool> collect = null) where T : class, IMyTerminalBlock {
+            public static List<T> GetBlocks<T>(Func<T, bool> collect = null) where T : class, IMyTerminalBlock {
                 List<T> blocks = new List<T>();
                 p.GridTerminalSystem.GetBlocksOfType(blocks, b => b.IsSameConstructAs(p.Me) && (collect?.Invoke(b) ?? true));
                 return blocks;
             }
 
-            public static IEnumerable<T> GetBlocks<T>(string blockTag) where T : class, IMyTerminalBlock {
+            public static List<T> GetBlocks<T>(string blockTag) where T : class, IMyTerminalBlock {
                 return GetBlocks<T>(b => IsTagged(b, blockTag));
             }
 
-            public static IEnumerable<T> GetGroup<T>(string name, Func<T, bool> collect = null) where T : class, IMyTerminalBlock {
+            public static List<T> GetGroup<T>(string name, Func<T, bool> collect = null) where T : class, IMyTerminalBlock {
                 var groupBlocks = new List<T>();
                 var group = p.GridTerminalSystem.GetBlockGroupWithName(name);
-                group?.GetBlocksOfType(groupBlocks, b => b.IsSameConstructAs(p.Me) && (collect?.Invoke(b) ?? true));
+                group?.GetBlocksOfType(groupBlocks, b => collect?.Invoke(b) ?? true);
                 return groupBlocks;
             }
 
-            public static IEnumerable<T> GetGroupOrBlocks<T>(string name, Func<T, bool> collect = null) where T : class, IMyTerminalBlock {
-                IEnumerable<T> groupBlocks = GetGroup(name, collect);
+            public static List<T> GetGroupOrBlocks<T>(string name, Func<T, bool> collect = null) where T : class, IMyTerminalBlock {
+                List<T> groupBlocks = GetGroup(name, collect);
                 if (groupBlocks.Count() == 0) {
                     return GetBlocks<T>(b => b.CustomName == name && (collect?.Invoke(b) ?? true));
                 }
                 return groupBlocks;
             }
 
-            public static IEnumerable<IMyTextSurface> GetScreens(string screenTag = "") {
+            public static List<IMyTextSurface> GetScreens(string screenTag = "") {
                 return GetScreens(b => IsTagged(b, screenTag), screenTag);
             }
 
-            public static IEnumerable<IMyTextSurface> GetScreens(Func<IMyTerminalBlock, bool> collect = null, string screenTag = "") {
+            public static List<IMyTextSurface> GetScreens(Func<IMyTerminalBlock, bool> collect = null, string screenTag = "") {
                 var screens = GetBlocks<IMyTerminalBlock>(b => (b is IMyTextSurface || HasScreens(b)) && collect(b));
                 return screens.Select(s => {
                     if (s is IMyTextSurface)
@@ -62,7 +62,7 @@ namespace IngameScript
                         return provider.GetSurface(screenIndex);
                     }
                     return provider.GetSurface(0);
-                });
+                }).ToList();
             }
 
             public static int ScreenLines(IMyTextSurface screen, char symbol = 'S') {

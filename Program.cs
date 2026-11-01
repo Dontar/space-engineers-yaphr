@@ -89,6 +89,7 @@ namespace IngameScript
                         break;
                     case "inverse":
                         Mode = Mode != "inverse" ? "inverse" : "off";
+                        LockAndPowerOff(false);
                         break;
                     case "align":
                         KeepAlign = !KeepAlign;
@@ -120,11 +121,11 @@ namespace IngameScript
             }
         }
 
-        IEnumerable<IMyShipController> Controllers => Memo.Of("Controllers_RefreshOn", 100, () => Util.GetBlocks<IMyShipController>(b => b.CanControlShip));
+        List<IMyShipController> Controllers => Memo.Of("Controllers_RefreshOn", 100, () => Util.GetBlocks<IMyShipController>(b => b.CanControlShip));
 
-        IEnumerable<IMyTextSurface> Screens => Memo.Of("Screens_RefreshOn", 5, () => Util.GetScreens(screenTag));
+        List<IMyTextSurface> Screens => Memo.Of("Screens_RefreshOn", 5, () => Util.GetScreens(screenTag));
 
-        IEnumerable<PistonMotorWrapper> Sections => Memo.Of("Sections_OnConfigOrProfileChanged", new object[] { Me.CustomData, Profile }, () => {
+        PistonMotorWrapper[] Sections => Memo.Of("Sections_OnConfigOrProfileChanged", new object[] { Me.CustomData, Profile }, () => {
             var opts = new List<MyIniKey>();
             Config.GetKeys(opts);
             if (opts.Count == 0) return new PistonMotorWrapper[] { };
