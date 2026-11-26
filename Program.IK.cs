@@ -16,9 +16,21 @@ namespace IngameScript
 
         // --- INTERNAL VARIABLES ---
         // Store all joint blocks (rotors and pistons) in a single list for IK processing.
-        List<PistonMotorWrapper> joints = new List<PistonMotorWrapper>();
+        List<PistonMotorWrapper> Joints => Memo.Of("IK_Joints", Sections, () => {
+            var unsortedBlocks = Sections.Where(d => d.KeepAlignedTo == "None").ToList();
+            if (unsortedBlocks.Count > 0) {
+                // Sort the joints chronologically from base to tip by grid hierarchy
+                return SortMechanicalChain(unsortedBlocks);
+            }
+            return new List<PistonMotorWrapper>();
+        });
         List<Vector3D> jointPositions = new List<Vector3D>();
-        List<double> boneLengths = new List<double>();
+        // Length of each link with the current piston extension already applied.
+        List<double> effectiveLengths = new List<double>();
+        // Rest geometry of each link with the piston fully retracted (measured once, kept constant).
+        List<double> restLengths = new List<double>();
+        // Target extension (meters of travel from fully retracted) for the piston on each non-tip joint.
+        List<float> targetExtensions = new List<float>();
 
         Vector3D targetPos = new Vector3D(0, 0, 0);
 
@@ -36,38 +48,46 @@ namespace IngameScript
         // });
 
         public IEnumerable InverseKinematicTask() {
-            if (!Init()) {
+            if (Joints.Count < 2) {
                 Util.Echo("No blocks found", true);
                 yield break;
             }
 
-            var Head = joints.Last();
-            var Base = joints.First();
-            targetPos = Head.GetPosition();
+            targetPos = Joints.Last().GetPosition();
 
             while (true) {
+                var Head = Joints.Last();
+                var Base = Joints.First();
+                foreach (var descriptor in Sections.Where(w => w.KeepAlignedTo != "None")) {
+                    OrientationAlign(descriptor);
+                }
+
                 // Update target position from user input using controller
                 var moveDelta = GetControllerVector(Base.Block.WorldMatrix);
-                if (!Vector3D.IsZero(moveDelta)) {
+                var currentPos = Head.GetPosition();
+                if (!Vector3D.IsZero(moveDelta) && Vector3D.Distance(currentPos, targetPos) < 1) {
                     targetPos += moveDelta * 0.2f;
-                    Head.Block.CustomData = ToGPS(targetPos, "Target");
                 }
+                Head.Block.CustomData = ToGPS(targetPos, "Target");
 
                 // Gather current positions for all IK joints
                 PopulateChainData();
 
+                // Step 1: Choose piston travel so the straightened chain can reach the target.
+                SolveExtensions();
+                for (int i = 0; i < effectiveLengths.Count; i++)
+                    effectiveLengths[i] = restLengths[i] + targetExtensions[i];
+
                 // Step 2: Run FABRIK iteration loops
                 Vector3D baseAnchor = jointPositions[0];
-                double totalLength = 0;
-                foreach (var len in boneLengths)
-                    totalLength += len;
+                double totalLength = effectiveLengths.Sum();
 
                 // Check if target is out of reach
                 if (Vector3D.Distance(baseAnchor, targetPos) > totalLength) {
                     // Direct extension toward target
                     Vector3D dir = Vector3D.Normalize(targetPos - baseAnchor);
                     for (int i = 0; i < jointPositions.Count - 1; i++) {
-                        jointPositions[i + 1] = jointPositions[i] + (dir * boneLengths[i]);
+                        jointPositions[i + 1] = jointPositions[i] + (dir * effectiveLengths[i]);
                     }
                 }
                 else {
@@ -80,8 +100,9 @@ namespace IngameScript
                     }
                 }
 
-                // Step 3: Apply calculated targets to your physical rotors
+                // Step 3: Apply calculated targets to physical rotors and piston extensions.
                 ApplyAnglesToRotors();
+                ApplyExtensionsToPistons();
                 yield return null;
             }
         }
@@ -106,34 +127,30 @@ namespace IngameScript
             return @ref.Up * move.Y + @ref.Left * -move.X + @ref.Forward * -move.Z;
         }
 
-        public bool Init() {
-            var unsortedBlocks = Util.GetGroup<IMyMechanicalConnectionBlock>(craneGroup, b => !(b is IMyMotorSuspension))
-                .GroupBy(b => b.CubeGrid)
-                .Select(g => {
-                    var wrapper = new PistonMotorWrapper(g.ToArray());
-                    wrapper.Tune(new[] { 0d, 0.5d, 0d, 2d });
-                    return wrapper;
-                })
-                .ToList();
-            if (unsortedBlocks.Count > 0) {
-                // Sort the joints chronologically from base to tip by grid hierarchy
-                joints = SortMechanicalChain(unsortedBlocks);
-            }
-            return (joints?.Count ?? 0) > 0;
-        }
-
         void PopulateChainData() {
             jointPositions.Clear();
-            boneLengths.Clear();
+            effectiveLengths.Clear();
+            targetExtensions.Clear();
 
-            // The base position is the start of the chain
-            foreach (var joint in joints) {
+            // The base position is the start of the chain.
+            foreach (var joint in Joints) {
                 jointPositions.Add(joint.GetPosition());
             }
 
-            // Calculate fixed lengths between joints
+            // Rest lengths are the fixed geometry of each link with its piston fully
+            // retracted. They are measured as the measured link distance minus the
+            // current piston travel, and held constant (only re-measured if the chain
+            // length changes) so FABRIK never re-derives geometry from itself.
+            if (restLengths.Count != jointPositions.Count - 1) {
+                restLengths.Clear();
+                for (int i = 0; i < jointPositions.Count - 1; i++) {
+                    restLengths.Add(Vector3D.Distance(jointPositions[i], jointPositions[i + 1]) - Joints[i].CurrentTravel);
+                }
+            }
+
             for (int i = 0; i < jointPositions.Count - 1; i++) {
-                boneLengths.Add(Vector3D.Distance(jointPositions[i], jointPositions[i + 1]));
+                // Current effective link length = rest geometry + current piston travel.
+                effectiveLengths.Add(restLengths[i] + Joints[i].CurrentTravel);
             }
         }
 
@@ -144,7 +161,7 @@ namespace IngameScript
             // Drag remaining points forward from tip to base
             for (int i = jointPositions.Count - 2; i >= 0; i--) {
                 Vector3D direction = Vector3D.Normalize(jointPositions[i] - jointPositions[i + 1]);
-                jointPositions[i] = jointPositions[i + 1] + (direction * boneLengths[i]);
+                jointPositions[i] = jointPositions[i + 1] + (direction * effectiveLengths[i]);
             }
         }
 
@@ -155,17 +172,66 @@ namespace IngameScript
             // Drag remaining points backward from base to tip
             for (int i = 0; i < jointPositions.Count - 1; i++) {
                 Vector3D direction = Vector3D.Normalize(jointPositions[i + 1] - jointPositions[i]);
-                jointPositions[i + 1] = jointPositions[i] + (direction * boneLengths[i]);
+                jointPositions[i + 1] = jointPositions[i] + (direction * effectiveLengths[i]);
+            }
+        }
+        // Compute the piston travel for every non-tip link so the chain's total reach
+        // matches the distance from the base to the target. Tip-first allocation keeps the
+        // tip closest to the target while the base stays near its rest.
+        void SolveExtensions() {
+            targetExtensions.Clear();
+            for (int i = 0; i < Joints.Count - 1; i++)
+                targetExtensions.Add(0f);
+
+            double restReach = restLengths.Sum();
+            double maxReach = restReach + Joints.Skip(Joints.Count - 1).Sum(j => j.MaxTravel);
+
+            // The "links" that can extend are joints 0..(n-2) (each non-tip joint).
+            double reach = Vector3D.Distance(jointPositions[0], targetPos);
+            double extra;
+
+            if (reach < restReach) {
+                // Short of minimum reach: everything retracted.
+                extra = 0;
+            }
+            else if (reach > maxReach) {
+                // Beyond maximum reach: everything fully extended.
+                for (int i = 0; i < Joints.Count - 1; i++)
+                    targetExtensions[i] = Joints[i].MaxTravel;
+                return;
+            }
+            else {
+                extra = reach - restReach;
+                // Distribute the extra reach to the tip-side links first (the last joint
+                // is the tip and has the most leverage).
+                for (int i = Joints.Count - 2; i >= 0; i--) {
+                    double take = Math.Min(extra, Joints[i].MaxTravel);
+                    targetExtensions[i] = (float)take;
+                    extra -= take;
+                    if (extra <= 0f)
+                        break;
+                }
+            }
+        }
+        void ApplyAnglesToRotors() {
+            // Only the n-1 non-tip joints have a motor that aims at a next joint.
+            for (int i = 0; i < Joints.Count - 1; i++) {
+                var joint = Joints[i];
+
+                // Calculate the vector pointing to the next intended joint position.
+                Vector3D targetVector = jointPositions[i + 1] - jointPositions[i];
+                joint.SetPosition(targetVector);
             }
         }
 
-        void ApplyAnglesToRotors() {
-            for (int i = 0; i < joints.Count; i++) {
-                var rotor = joints[i];
-
-                // Calculate the vector pointing to the next intended joint position
-                Vector3D targetVector = jointPositions[i + 1] - jointPositions[i];
-                rotor.SetPosition(targetVector);
+        // Drive each non-tip joint's piston toward the solved travel (min limit + travel).
+        void ApplyExtensionsToPistons() {
+            for (int i = 0; i < Joints.Count - 1; i++) {
+                var joint = Joints[i];
+                if (joint.Piston != null && joint.MaxTravel > 0f) {
+                    float targetPosition = joint.PistonMin + targetExtensions[i];
+                    joint.SetExtension(targetPosition);
+                }
             }
         }
 

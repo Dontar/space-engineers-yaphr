@@ -29,12 +29,15 @@ namespace IngameScript
             public IMyCubeGrid CubeGrid => Block.CubeGrid;
             public Vector3D GetPosition() => Block.GetPosition();
 
-            public PistonMotorWrapper(string section, Dictionary<string, string> ini) : base(0, 0, 0, 1d / 6d, 0) {
+            // Built from a specific physical grid. Section (the ini section name) is the block's
+            // CustomName, but the wrapper is bound to this single grid — two grids sharing a name
+            // get two wrappers that share the same per-name ini values.
+            public PistonMotorWrapper(IMyMechanicalConnectionBlock block, Dictionary<string, string> ini) : base(0, 0, 0, 1d / 6d, 0) {
                 var op = ini.FirstOrDefault(o => InputNames.Contains(o.Key) && o.Value != "0");
 
-                Blocks = Util.GetGroupOrBlocks<IMyMechanicalConnectionBlock>(section).ToArray();
+                Blocks = new[] { block };
                 INI = ini;
-                Section = section;
+                Section = block.CustomName;
                 OP = op.Key ?? "None";
                 double.TryParse(op.Value, out DesiredVelocity);
 
@@ -136,24 +139,45 @@ namespace IngameScript
                 return (float)Math.Atan2(proj.Dot(m.Left), proj.Dot(m.Backward));
             }
 
+            // --- Linear-extension (piston) API used by the IK ---
+            public IMyExtendedPistonBase Piston =>
+                Blocks.FirstOrDefault(b => b is IMyExtendedPistonBase) as IMyExtendedPistonBase;
+            public float PistonMin => Piston != null ? Piston.MinLimit : 0f;
+            public float PistonMax => Piston != null ? Piston.MaxLimit : 0f;
+            public float MaxTravel => Math.Max(0f, PistonMax - PistonMin);
+            // Meters the piston is currently extended beyond its fully-retracted limit.
+            public float CurrentTravel => Piston != null ? (Piston.CurrentPosition - Piston.MinLimit) : 0f;
+
+            // Drive the piston toward the given absolute position (between MinLimit and MaxLimit).
+            public void SetExtension(float target) {
+                var p = Piston;
+                if (p == null)
+                    return;
+                var time = Task.CurrentTaskLastRun.TotalSeconds;
+                ApplyPistonLimitSoftening(p, (float)Math.Round(Signal(target - p.CurrentPosition, time, PIDTune), 3));
+            }
+
             public void SetSpeed(float speed) {
                 foreach (var block in Blocks) {
                     if (block is IMyExtendedPistonBase) {
-                        var piston = block as IMyExtendedPistonBase;
-                        piston.Velocity = speed;
-                        // Scale the velocity based on proximity to the piston limits.
-                        // NormalizedPosition ranges from 0 (fully retracted) to 1 (fully extended).
-                        var pos = piston.NormalizedPosition;
-                        if ((pos > 0.7 && speed > 0) || (pos < 0.3 && speed < 0)) {
-                            // Distance to nearest limit: min(pos, 1 - pos). Scale to [0,1] by multiplying by 2.
-                            var scale = Math.Min(pos, 1.0 - pos) * 2.0;
-                            // Ensure the scale is never negative; clamp to a small epsilon if desired.
-                            piston.Velocity = speed * (float)Math.Max(scale, 0.01);
-                        }
+                        ApplyPistonLimitSoftening(block as IMyExtendedPistonBase, speed);
                         continue;
                     }
                     var rotor = block as IMyMotorStator;
                     rotor.TargetVelocityRPM = speed;
+                }
+            }
+
+            // Slow the piston near its limits so it does not slam into the stops.
+            void ApplyPistonLimitSoftening(IMyExtendedPistonBase piston, float speed) {
+                piston.Velocity = speed;
+                // NormalizedPosition ranges from 0 (fully retracted) to 1 (fully extended).
+                var pos = piston.NormalizedPosition;
+                if ((pos > 0.7 && speed > 0) || (pos < 0.3 && speed < 0)) {
+                    // Distance to nearest limit: min(pos, 1 - pos). Scale to [0,1] by multiplying by 2.
+                    var scale = Math.Min(pos, 1.0 - pos) * 2.0;
+                    // Ensure the scale is never negative; clamp to a small epsilon if desired.
+                    piston.Velocity = speed * (float)Math.Max(scale, 0.01);
                 }
             }
 

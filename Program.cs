@@ -60,7 +60,8 @@ namespace IngameScript
             if (!string.IsNullOrEmpty(argument))
                 ExecuteCommands(argument);
 
-            if (!updateSource.HasFlag(UpdateType.Update10)) return;
+            if (!updateSource.HasFlag(UpdateType.Update10))
+                return;
 
             if (Controllers.Count() == 0) {
                 Util.Echo("No controller found.");
@@ -125,22 +126,34 @@ namespace IngameScript
 
         List<IMyTextSurface> Screens => Memo.Of("Screens_RefreshOn", 5, () => Util.GetScreens(screenTag));
 
+        // One wrapper per physical grid of the crane group. Ini values are looked up by
+        // CustomName, so two grids sharing a name get separate wrappers (per-grid KeepAlignedTo,
+        // per-grid control in the IK chain) that share the same stored per-name values.
         PistonMotorWrapper[] Sections => Memo.Of("Sections_OnConfigOrProfileChanged", new object[] { Me.CustomData, Profile }, () => {
+            var blocks = GetCraneBlocks().ToList();
+
             var opts = new List<MyIniKey>();
             Config.GetKeys(opts);
-            if (opts.Count == 0) return new PistonMotorWrapper[] { };
-            return opts.Select(k => {
+            var iniSections = new Dictionary<string, Dictionary<string, string>>();
+            Dictionary<string, string> sectionIni;
+            foreach (var k in opts) {
                 var p = k.Section.Split('/');
-                var Profile = p.Length < 2 ? "default" : p[0];
-                var Section = p[1];
-                return new { k.Name, Section, Profile, Value = Config.Get(k).ToString() };
-            })
-            .Where(i => i.Profile == Profile)
-            .GroupBy(
-                iniKey => iniKey.Section,
-                theIniKey => theIniKey,
-                (section, theIniKey) => new PistonMotorWrapper(section, theIniKey.ToDictionary(k => k.Name, k => k.Value)))
-            .ToArray();
+                var profile = p.Length < 2 ? "default" : p[0];
+                if (profile != Profile) continue;
+                var name = p[p.Length - 1];
+                if (!iniSections.TryGetValue(name, out sectionIni)) {
+                    sectionIni = new Dictionary<string, string>();
+                    iniSections.Add(name, sectionIni);
+                }
+                sectionIni[k.Name] = Config.Get(k).ToString();
+            }
+
+            return blocks.Select(b => {
+                Dictionary<string, string> ini;
+                if (!iniSections.TryGetValue(b.CustomName, out ini))
+                    ini = DefaultBlockIni();
+                return new PistonMotorWrapper(b, ini);
+            }).ToArray();
         });
 
         IMyTerminalBlock BaseBlock => Memo.Of("BaseBlock", Me.CustomData, () => {
@@ -148,34 +161,48 @@ namespace IngameScript
             return blocks.FirstOrDefault(b => !blocks.Any(o => o.TopGrid == b.CubeGrid));
         });
 
+        // All mechanical connection blocks of the crane group, deduplicated to one physical
+        // grid (CubeGrid). This is the identity that sections are built from.
+        static IEnumerable<IMyMechanicalConnectionBlock> GetCraneBlocks() {
+            return Util.GetGroup<IMyMechanicalConnectionBlock>(craneGroup, b => !(b is IMyMotorSuspension))
+                .GroupBy(b => b.CubeGrid)
+                .Select(g => g.First());
+        }
+
+        // Default ini for a block that has no section yet (fresh crane / newly added joint).
+        static Dictionary<string, string> DefaultBlockIni() {
+            var tempIni = new Dictionary<string, string>();
+            Array.ForEach(InputNames, iName => tempIni.Add(iName, "0"));
+            tempIni.Add("Tuning", "0/15/0/2");
+            return tempIni;
+        }
+
         void InitConfig() {
             if (string.IsNullOrEmpty(Me.CustomData) || !Config.TryParse(Me.CustomData)) {
-                var blocks = Util.GetGroup<IMyMechanicalConnectionBlock>(craneGroup, b => !(b is IMyMotorSuspension))
-                .Distinct(new BlockNamesComparer())
-                .Select(b => {
-                    var tempIni = new Dictionary<string, string>();
-                    Array.ForEach(InputNames, iName => tempIni.Add(iName, "0"));
-                    tempIni.Add("Tuning", "0/15/0/2");
-                    return new PistonMotorWrapper(b.CustomName, tempIni);
-                });
-                foreach (var item in blocks) {
-                    item.UpdateIni(Profile, Config);
+                foreach (var b in GetCraneBlocks()) {
+                    new PistonMotorWrapper(b, DefaultBlockIni()).UpdateIni(Profile, Config);
                 }
                 Me.CustomData = Config.ToString();
             }
+        }
+
+        bool OrientationAlign(PistonMotorWrapper descriptor) {
+            if (KeepAlign && descriptor.KeepAlignedTo != "None") {
+                var dirVector = BaseBlock.WorldMatrix.GetDirectionVector((Base6Directions.Direction)Enum.Parse(typeof(Base6Directions.Direction), descriptor.KeepAlignedTo));
+                descriptor.SetPosition(dirVector, alignPID);
+                return true;
+            }
+            return false;
         }
 
         IEnumerable ControlCraneTask() {
             while (true) {
                 var controller = Controllers.FirstOrDefault(c => c.IsUnderControl);
                 foreach (var descriptor in Sections) {
-                    if (KeepAlign && descriptor.KeepAlignedTo != "None") {
-                        var dirVector = BaseBlock.WorldMatrix.GetDirectionVector((Base6Directions.Direction)Enum.Parse(typeof(Base6Directions.Direction), descriptor.KeepAlignedTo));
-                        descriptor.SetPosition(dirVector, alignPID);
-                        continue;
+                    if (!OrientationAlign(descriptor)) {
+                        var direction = ReadControllerValue(controller, descriptor.OP);
+                        descriptor.Control(direction);
                     }
-                    var direction = ReadControllerValue(controller, descriptor.OP);
-                    descriptor.Control(direction);
                 }
                 yield return null;
             }
@@ -195,7 +222,8 @@ namespace IngameScript
         void SavePositions(string optName) {
             var ini = Config;
             foreach (var info in Sections) {
-                if (info.Blocks.Length == 0) continue;
+                if (info.Blocks.Length == 0)
+                    continue;
                 ini.Set($"{Profile}/{info.Section}", optName, $"15/{info.PIDTune[1]}/{info.PIDTune[2]}/{info.PIDTune[3]}/{info.Position}");
             }
             Me.CustomData = ini.ToString();
@@ -206,7 +234,8 @@ namespace IngameScript
             while (true) {
                 var pauseLogo = false;
                 foreach (var s in Screens) {
-                    if (s == pbScreen) pauseLogo = true;
+                    if (s == pbScreen)
+                        pauseLogo = true;
                     menuSystem.Render(s);
                 }
                 _LogoTask.Pause(pauseLogo);
@@ -215,7 +244,8 @@ namespace IngameScript
         }
 
         float ReadControllerValue(IMyShipController controller, string name) {
-            if (controller == null) return 0;
+            if (controller == null)
+                return 0;
             switch (name) {
                 case MoveIndicatorX:
                     return controller.MoveIndicator.X;
@@ -242,10 +272,16 @@ namespace IngameScript
                 var t = k.Section.Split('/');
                 var profile = t.Length < 2 ? "default" : t.First();
                 var section = t.Last();
-                return new { k.Name, Section = section, Profile = profile, Value = Config.Get(k).ToString() };
+                return new {
+                    k.Name,
+                    Section = section,
+                    Profile = profile,
+                    Value = Config.Get(k).ToString()
+                };
             });
 
-            if (p.Any(k => k.Profile == v)) return;
+            if (p.Any(k => k.Profile == v))
+                return;
 
             foreach (var i in p.Where(k => k.Profile == "default")) {
                 Config.Set($"{v}/{i.Section}", i.Name, i.Value);

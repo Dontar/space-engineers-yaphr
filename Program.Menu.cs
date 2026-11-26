@@ -9,12 +9,6 @@ namespace IngameScript
 {
     partial class Program
     {
-        class BlockNamesComparer : EqualityComparer<IMyTerminalBlock>
-        {
-            public override bool Equals(IMyTerminalBlock x, IMyTerminalBlock y) => x.CustomName == y.CustomName;
-            public override int GetHashCode(IMyTerminalBlock obj) => obj.CustomName.GetHashCode();
-        }
-
         class CraneControlMenuManager : MenuManager
         {
             public CraneControlMenuManager(Program program) : base(program) {
@@ -40,25 +34,34 @@ namespace IngameScript
             void BuildPidControlsMenu() {
                 var blocksMenu = CreateMenu("Configuration");
 
-                var blocks = Util.GetGroup<IMyMechanicalConnectionBlock>(craneGroup, b => !(b is IMyMotorSuspension));
+                var blocks = GetCraneBlocks().ToList();
 
                 if (blocks.Count() == 0) {
                     blocksMenu.Add(new OptionItem { Label = "-- No blocks found!!! --" });
                     return;
                 }
 
-                var result = blocks
-                .Distinct(new BlockNamesComparer())
-                .GroupJoin(program.Sections, o => o.CustomName, i => i.Section, (o, i) => {
-                    var wrapper = i.SingleOrDefault();
-                    if (wrapper != null) return wrapper;
-                    var tempIni = new Dictionary<string, string>();
-                    Array.ForEach(InputNames, iName => tempIni.Add(iName, "0"));
-                    tempIni.Add("Tuning", "0/15/0/2");
-                    return new PistonMotorWrapper(o.CustomName, tempIni);
+                // One menu entry per physical grid; grids sharing a CustomName get a
+                // (2), (3), ... suffix so they are distinguishable.
+                var sectionsByGrid = program.Sections.ToDictionary(s => s.CubeGrid);
+                var seen = new Dictionary<string, int>();
+                var result = blocks.Select(b => {
+                    int n = 0;
+                    if (seen.TryGetValue(b.CustomName, out n))
+                        n = n + 1;
+                    else
+                        n = 1;
+                    seen[b.CustomName] = n;
+
+                    PistonMotorWrapper wrapper;
+                    if (!sectionsByGrid.TryGetValue(b.CubeGrid, out wrapper))
+                        wrapper = new PistonMotorWrapper(b, DefaultBlockIni());
+
+                    var label = n > 1 ? $"{b.CustomName} ({n})" : b.CustomName;
+                    return new { Label = label, Wrapper = wrapper };
                 });
 
-                blocksMenu.AddArray(result.Select(info => new OptionItem { Label = info.Section + " >", Action = (_, i) => BuildPidControlsSubMenu(info) }).ToArray());
+                blocksMenu.AddArray(result.Select(info => new OptionItem { Label = info.Label + " >", Action = (_, i) => BuildPidControlsSubMenu(info.Wrapper) }).ToArray());
             }
 
             void BuildPidControlsSubMenu(PistonMotorWrapper info) {
